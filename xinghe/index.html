@@ -226,10 +226,42 @@
   }
   @keyframes spin { to { transform: rotate(360deg); } }
 
+
+  /* Hand gestures */
+  .gesture-fab {
+    position: fixed; top: 66px; right: 20px; z-index: 21;
+    background: var(--glass);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--glass-border); color: var(--text);
+    padding: 7px 13px; border-radius: 999px; font-size: 12px; cursor: pointer;
+    box-shadow: 0 6px 24px rgba(0,0,0,0.32); transition: color 0.2s, border-color 0.2s;
+  }
+  .gesture-fab.active { color: var(--accent); border-color: var(--accent); }
+  .gesture-panel {
+    position: fixed; left: 16px; bottom: 78px; z-index: 21; width: 168px; display: none;
+    background: var(--glass);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--glass-border); border-radius: 14px; padding: 8px;
+    font-size: 11px; color: var(--text); box-shadow: 0 6px 24px rgba(0,0,0,0.32);
+  }
+  .gesture-panel.open { display: block; }
+  .gesture-panel canvas { width: 100%; display: block; border-radius: 8px; background: #000; }
+  .gesture-status { margin-top: 6px; color: var(--accent); letter-spacing: 0.5px; }
+  .gesture-help { margin-top: 4px; opacity: 0.72; line-height: 1.55; }
+  .gesture-cursor {
+    position: fixed; left: -14px; top: -14px; width: 28px; height: 28px; border-radius: 50%;
+    border: 2px solid var(--accent); box-shadow: 0 0 14px var(--accent);
+    pointer-events: none; z-index: 60; opacity: 0;
+    transition: opacity 0.2s, width 0.15s, height 0.15s, left 0.15s, top 0.15s, background 0.15s;
+  }
+  .gesture-cursor.show { opacity: 1; }
+  .gesture-cursor.pinch { width: 16px; height: 16px; left: -8px; top: -8px; background: var(--accent); }
+
   @media (max-width: 520px) {
     .title-block h1 { font-size: 16px; }
     .title-block p { font-size: 10.5px; }
     .dock-btn { padding: 6px 10px; font-size: 11.5px; }
+    .gesture-panel { width: 142px; bottom: 74px; font-size: 10px; }
   }
 </style>
 </head>
@@ -255,6 +287,14 @@
     <input type="file" id="musicPick" accept="audio/*" hidden />
   </div>
 </div>
+
+<button class="gesture-fab" id="gestureBtn" title="用摄像头手势控制">✋ 手势</button>
+<div class="gesture-panel" id="gesturePanel">
+  <canvas id="gestureCanvas" width="168" height="126"></canvas>
+  <div class="gesture-status" id="gestureStatus">准备中…</div>
+  <div class="gesture-help">移动手掌：转树<br>捏合：打开对准的照片 / 关闭<br>照片里左右挥手：换一张<br>握拳一秒：切换星河</div>
+</div>
+<div class="gesture-cursor" id="gestureCursor"></div>
 
 <div class="album-drawer" id="albumDrawer"></div>
 
@@ -980,6 +1020,170 @@ function initApp() {
   // ---------------- Animation Loop ----------------
   const clock = new THREE.Clock();
 
+  // ---------------- Hand gestures (camera) ----------------
+  // Off until the viewer taps the button. The camera picture never leaves this device;
+  // the hand model loads from ./hands next to this page, so it also works where Google is unreachable.
+  let handActive = false;
+  const G = { on: false, run: 0, hands: null, video: null, stream: null, busy: false, raf: 0,
+    prevX: null, prevY: null, pinch: false, fistSince: 0, lastToggle: 0, swipeAcc: 0, lastSwipe: 0,
+    lost: 0, cx: 0.5, cy: 0.5 };
+  const gBtn = document.getElementById("gestureBtn");
+  const gPanel = document.getElementById("gesturePanel");
+  const gCanvas = document.getElementById("gestureCanvas");
+  const gCtx = gCanvas.getContext("2d");
+  const gStatus = document.getElementById("gestureStatus");
+  const gCursor = document.getElementById("gestureCursor");
+  const gSay = (t) => { if (gStatus.textContent !== t) gStatus.textContent = t; };
+  const gDist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  function gLoadScript(src) {
+    return new Promise((res, rej) => {
+      const s = document.createElement("script");
+      s.src = src; s.onload = res; s.onerror = () => rej(new Error(src));
+      document.head.appendChild(s);
+    });
+  }
+
+  async function startGestures() {
+    const run = ++G.run;
+    gBtn.classList.add("active"); gPanel.classList.add("open");
+    if (/MicroMessenger/i.test(navigator.userAgent)) { gSay("微信里打不开摄像头，请用浏览器打开"); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { gSay("这个浏览器用不了摄像头"); return; }
+    try {
+      gSay("正在打开摄像头…");
+      G.stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+    } catch (e) { gSay("摄像头没打开，请在浏览器里允许使用摄像头"); return; }
+    if (run !== G.run) { stopStream(); return; }
+    G.video = document.createElement("video");
+    G.video.playsInline = true; G.video.muted = true; G.video.srcObject = G.stream;
+    await G.video.play().catch(() => {});
+    try {
+      gSay("正在加载手势识别…");
+      if (!window.Hands) await gLoadScript("hands/hands.js");
+      if (!G.hands) {
+        G.hands = new Hands({ locateFile: (f) => "hands/" + f });
+        G.hands.setOptions({ maxNumHands: 1, modelComplexity: 0, minDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
+        G.hands.onResults(onHands);
+        await G.hands.initialize();
+      }
+    } catch (e) { gSay("手势识别没加载出来，换个网络再试"); stopStream(); return; }
+    if (run !== G.run) { stopStream(); return; }
+    G.on = true; G.prevX = null; G.lost = 0;
+    gSay("把手掌举到镜头前");
+    gLoop();
+  }
+  async function gLoop() {
+    if (!G.on) return;
+    if (!G.busy && G.video && G.video.readyState >= 2) {
+      G.busy = true;
+      try { await G.hands.send({ image: G.video }); } catch (e) {}
+      G.busy = false;
+    }
+    G.raf = requestAnimationFrame(gLoop);
+  }
+  function stopStream() {
+    if (G.stream) G.stream.getTracks().forEach((t) => t.stop());
+    G.stream = null;
+  }
+  function stopGestures() {
+    G.run++; G.on = false; cancelAnimationFrame(G.raf); stopStream();
+    handActive = false; G.pinch = false;
+    gCursor.classList.remove("show", "pinch");
+    gBtn.classList.remove("active"); gPanel.classList.remove("open");
+  }
+  gBtn.addEventListener("click", () => {
+    if (gBtn.classList.contains("active")) stopGestures(); else startGestures();
+  });
+
+  function onHands(r) {
+    if (!G.on) return;
+    const w = gCanvas.width, h = gCanvas.height;
+    const lm = r.multiHandLandmarks && r.multiHandLandmarks[0];
+    gCtx.save(); gCtx.translate(w, 0); gCtx.scale(-1, 1);
+    gCtx.drawImage(r.image, 0, 0, w, h);
+    if (lm) {
+      gCtx.fillStyle = "#f3cf8a";
+      for (const p of lm) { gCtx.beginPath(); gCtx.arc(p.x * w, p.y * h, 2.2, 0, 7); gCtx.fill(); }
+    }
+    gCtx.restore();
+
+    if (!lm) {
+      if (++G.lost > 2) G.prevX = null;
+      if (G.lost > 8) {
+        handActive = false; G.prevX = null; G.pinch = false; G.fistSince = 0;
+        gCursor.classList.remove("show", "pinch");
+        gSay("把手掌举到镜头前");
+      }
+      return;
+    }
+    G.lost = 0; handActive = true;
+    const now = performance.now();
+    const size = gDist(lm[0], lm[9]) || 0.001;
+    let px = 0, py = 0;
+    for (const i of [0, 5, 9, 13, 17]) { px += lm[i].x / 5; py += lm[i].y / 5; }
+    px = 1 - px; // mirrored, so it moves like a mirror
+
+    // Cursor follows the index fingertip; the middle 80% of the camera covers the whole screen
+    const tx = Math.min(1, Math.max(0, ((1 - lm[8].x) - 0.1) / 0.8));
+    const ty = Math.min(1, Math.max(0, (lm[8].y - 0.1) / 0.8));
+    G.cx += (tx - G.cx) * 0.45; G.cy += (ty - G.cy) * 0.45;
+    gCursor.style.transform = `translate(${G.cx * window.innerWidth}px, ${G.cy * window.innerHeight}px)`;
+    gCursor.classList.add("show");
+
+    const curled = [8, 12, 16, 20].filter((t, k) => gDist(lm[t], lm[0]) < gDist(lm[[5, 9, 13, 17][k]], lm[0]) * 1.15).length;
+    const fist = curled === 4;
+    const pinchRatio = gDist(lm[4], lm[8]) / size;
+    const wasPinch = G.pinch;
+    G.pinch = !fist && (G.pinch ? pinchRatio < 0.48 : pinchRatio < 0.32);
+    gCursor.classList.toggle("pinch", G.pinch);
+
+    if (fist) {
+      if (!G.fistSince) G.fistSince = now;
+      gSay("握住…");
+      if (now - G.fistSince > 650 && now - G.lastToggle > 1600) {
+        G.lastToggle = now;
+        if (modalOpen) closeModal();
+        modeBtn.click();
+        gSay(isGalaxy ? "星河漫游" : "回到圣诞树");
+      }
+      G.prevX = null;
+      return;
+    }
+    G.fistSince = 0;
+
+    if (G.pinch && !wasPinch) {
+      if (modalOpen) { closeModal(); gSay("关闭照片"); }
+      else {
+        mouseNDC.x = G.cx * 2 - 1;
+        mouseNDC.y = -(G.cy * 2 - 1);
+        raycaster.setFromCamera(mouseNDC, camera);
+        const hits = raycaster.intersectObjects(clickableMeshes, false);
+        const idx = hits.length ? hits[0].object.userData.photoIndex : undefined;
+        if (typeof idx === "number") { focusAndOpenPhoto(idx); gSay("打开照片"); }
+        else gSay("把光点移到拍立得上再捏");
+      }
+    }
+
+    if (G.prevX !== null && !G.pinch) {
+      let dx = px - G.prevX, dy = py - G.prevY;
+      if (Math.abs(dx) > 0.12 || Math.abs(dy) > 0.12) { dx = 0; dy = 0; } // a jump means the hand was re-found, not moved
+      if (modalOpen) {
+        G.swipeAcc = G.swipeAcc * 0.85 + dx;
+        if (Math.abs(G.swipeAcc) > 0.16 && now - G.lastSwipe > 700) {
+          G.lastSwipe = now;
+          focusAndOpenPhoto(activePhotoIdx + (G.swipeAcc < 0 ? 1 : -1));
+          G.swipeAcc = 0;
+          gSay("换一张");
+        }
+      } else if (Math.abs(dx) > 0.0015 || Math.abs(dy) > 0.0015) {
+        targetTheta -= dx * 5.5;
+        targetPhi = Math.max(0.45, Math.min(2.35, targetPhi - dy * 3));
+        gSay("转动中");
+      }
+    }
+    G.prevX = px; G.prevY = py;
+  }
+
   function animate() {
     requestAnimationFrame(animate);
     const elapsed = clock.getElapsedTime();
@@ -1044,7 +1248,7 @@ function initApp() {
     snowGeo.attributes.position.needsUpdate = true;
 
     // Auto-rotation when idle and modal is closed
-    if (autoSpin && !isDown && !modalOpen) {
+    if (autoSpin && !isDown && !modalOpen && !handActive) {
       targetTheta += 0.0032;
     }
 
