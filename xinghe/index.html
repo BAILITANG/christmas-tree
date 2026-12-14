@@ -292,7 +292,7 @@
 <div class="gesture-panel" id="gesturePanel">
   <canvas id="gestureCanvas" width="168" height="126"></canvas>
   <div class="gesture-status" id="gestureStatus">准备中…</div>
-  <div class="gesture-help">移动手掌：转树<br>捏合：打开对准的照片 / 关闭<br>照片里左右挥手：换一张<br>握拳一秒：切换星河</div>
+  <div class="gesture-help">手掌左右歪（像转方向盘）：转树，歪得越多转得越快<br>捏合：打开对准的照片 / 关闭<br>照片里歪一下手：换一张<br>握拳一秒：切换星河</div>
 </div>
 <div class="gesture-cursor" id="gestureCursor"></div>
 
@@ -1025,7 +1025,7 @@ function initApp() {
   // the hand model loads from ./hands next to this page, so it also works where Google is unreachable.
   let handActive = false;
   const G = { on: false, run: 0, hands: null, video: null, stream: null, busy: false, raf: 0,
-    prevX: null, prevY: null, pinch: false, fistSince: 0, lastToggle: 0, swipeAcc: 0, lastSwipe: 0,
+    prevX: null, prevY: null, lastT: 0, tiltLatch: false, pinch: false, fistSince: 0, lastToggle: 0, swipeAcc: 0, lastSwipe: 0,
     lost: 0, cx: 0.5, cy: 0.5 };
   const gBtn = document.getElementById("gestureBtn");
   const gPanel = document.getElementById("gesturePanel");
@@ -1110,7 +1110,7 @@ function initApp() {
     if (!lm) {
       if (++G.lost > 2) G.prevX = null;
       if (G.lost > 8) {
-        handActive = false; G.prevX = null; G.pinch = false; G.fistSince = 0;
+        handActive = false; G.prevX = null; G.lastT = 0; G.pinch = false; G.fistSince = 0;
         gCursor.classList.remove("show", "pinch");
         gSay("把手掌举到镜头前");
       }
@@ -1164,21 +1164,26 @@ function initApp() {
       }
     }
 
-    if (G.prevX !== null && !G.pinch) {
-      let dx = px - G.prevX, dy = py - G.prevY;
-      if (Math.abs(dx) > 0.12 || Math.abs(dy) > 0.12) { dx = 0; dy = 0; } // a jump means the hand was re-found, not moved
+    // Tilt of the palm (wrist -> middle knuckle), mirrored like a mirror: 0 = fingers straight up,
+    // positive = leaning to the viewer's right. Works like a steering wheel, so the hand can stay in one spot.
+    const vx = -(lm[9].x - lm[0].x), vy = lm[9].y - lm[0].y;
+    const tilt = Math.atan2(vx, -vy) * 180 / Math.PI;
+    const dt = G.lastT ? Math.min(0.1, (now - G.lastT) / 1000) : 0;
+    G.lastT = now;
+    if (Math.abs(tilt) < 12) G.tiltLatch = false;
+    if (!G.pinch) {
       if (modalOpen) {
-        G.swipeAcc = G.swipeAcc * 0.85 + dx;
-        if (Math.abs(G.swipeAcc) > 0.16 && now - G.lastSwipe > 700) {
-          G.lastSwipe = now;
-          focusAndOpenPhoto(activePhotoIdx + (G.swipeAcc < 0 ? 1 : -1));
-          G.swipeAcc = 0;
-          gSay("换一张");
+        if (!G.tiltLatch && Math.abs(tilt) > 30 && now - G.lastSwipe > 700) {
+          G.tiltLatch = true; G.lastSwipe = now;
+          focusAndOpenPhoto(activePhotoIdx + (tilt > 0 ? 1 : -1));
+          gSay(tilt > 0 ? "下一张" : "上一张");
         }
-      } else if (Math.abs(dx) > 0.0015 || Math.abs(dy) > 0.0015) {
-        targetTheta -= dx * 5.5;
-        targetPhi = Math.max(0.45, Math.min(2.35, targetPhi - dy * 3));
-        gSay("转动中");
+      } else if (Math.abs(tilt) > 15) {
+        const k = Math.min(1, (Math.abs(tilt) - 15) / 35);
+        targetTheta -= Math.sign(tilt) * k * k * 2.6 * dt;
+        gSay(tilt > 0 ? "↻ 向右转" : "↺ 向左转");
+      } else {
+        gSay("手掌放正：停住");
       }
     }
     G.prevX = px; G.prevY = py;
