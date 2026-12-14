@@ -292,7 +292,7 @@
 <div class="gesture-panel" id="gesturePanel">
   <canvas id="gestureCanvas" width="168" height="126"></canvas>
   <div class="gesture-status" id="gestureStatus">准备中…</div>
-  <div class="gesture-help">左右挥手：转树，挥得越快转得越快<br>手往镜头靠近 / 拉远：放大 / 缩小<br>捏合：打开对准的照片 / 关闭<br>照片里左右挥手：换一张<br>握拳一秒：切换星河</div>
+  <div class="gesture-help">左右挥手：转树，挥得越快转得越快<br>上下扇手：视角往上 / 往下<br>手往镜头靠近 / 拉远：放大 / 缩小<br>捏合：打开对准的照片 / 关闭<br>照片里左右挥手：换一张<br>握拳一秒：切换星河</div>
 </div>
 <div class="gesture-cursor" id="gestureCursor"></div>
 
@@ -1025,8 +1025,9 @@ function initApp() {
   // the hand model loads from ./hands next to this page, so it also works where Google is unreachable.
   let handActive = false;
   let handSpin = 0; // spin speed given by a wave, fades out in animate()
+  let handTilt = 0; // up/down view speed given by a vertical wave
   const G = { on: false, run: 0, hands: null, video: null, stream: null, busy: false, raf: 0,
-    prevX: null, prevY: null, lastT: 0, vx: 0, trail: [], sizeBase: 0, radiusBase: 0, pinch: false, fistSince: 0, lastToggle: 0, swipeAcc: 0, lastSwipe: 0,
+    prevX: null, prevY: null, lastT: 0, vx: 0, vy: 0, trail: [], sizeBase: 0, radiusBase: 0, pinch: false, fistSince: 0, lastToggle: 0, swipeAcc: 0, lastSwipe: 0,
     lost: 0, cx: 0.5, cy: 0.5 };
   const gBtn = document.getElementById("gestureBtn");
   const gPanel = document.getElementById("gesturePanel");
@@ -1111,7 +1112,7 @@ function initApp() {
     if (!lm) {
       if (++G.lost > 2) G.prevX = null;
       if (G.lost > 8) {
-        handActive = false; G.prevX = null; G.lastT = 0; G.vx = 0; G.trail = []; G.sizeBase = 0; G.pinch = false; G.fistSince = 0;
+        handActive = false; G.prevX = null; G.lastT = 0; G.vx = 0; G.vy = 0; G.trail = []; G.sizeBase = 0; G.pinch = false; G.fistSince = 0;
         gCursor.classList.remove("show", "pinch");
         gSay("把手掌举到镜头前");
       }
@@ -1171,11 +1172,16 @@ function initApp() {
     // Wave: sideways speed over the last ~0.3 s, in camera widths per second.
     // Only a quick movement counts, so the slow return of the hand is ignored.
     if (G.prevX === null) G.trail = [];
-    G.trail.push({ t: now, x: px });
+    G.trail.push({ t: now, x: px, y: py });
     while (G.trail.length > 2 && now - G.trail[0].t > 300) G.trail.shift();
     const first = G.trail[0];
-    G.vx = now - first.t > 60 ? (px - first.x) / ((now - first.t) / 1000) : 0;
-    const fast = Math.abs(G.vx) > 0.6;
+    const span = (now - first.t) / 1000;
+    G.vx = span > 0.06 ? (px - first.x) / span : 0;
+    G.vy = span > 0.06 ? (py - first.y) / span : 0;
+    // Pick the main direction, so a sideways wave does not also tilt the view and vice versa
+    const fastX = Math.abs(G.vx) > 0.6 && Math.abs(G.vx) > Math.abs(G.vy) * 1.3;
+    const fastY = Math.abs(G.vy) > 0.6 && Math.abs(G.vy) > Math.abs(G.vx) * 1.3;
+    const fast = fastX || fastY || Math.abs(G.vx) > 0.6 || Math.abs(G.vy) > 0.6;
 
     // Zoom: compare the hand's size with its size when it was first seen (re-measured when a photo opens or closes).
     if (G.lastModal !== modalOpen) { G.lastModal = modalOpen; G.sizeBase = 0; }
@@ -1183,15 +1189,22 @@ function initApp() {
 
     if (!G.pinch) {
       if (modalOpen) {
-        if (fast && now - G.lastSwipe > 650) {
+        if (fastX && now - G.lastSwipe > 650) {
           G.lastSwipe = now;
           focusAndOpenPhoto(activePhotoIdx + (G.vx < 0 ? 1 : -1));
           gSay(G.vx < 0 ? "下一张" : "上一张");
         }
       } else {
-        if (fast) {
-          handSpin = Math.max(-6, Math.min(6, handSpin - G.vx * 0.6));
+        // One wave sets the speed once (taking its fastest moment) instead of adding up every frame,
+        // so it feels the same on fast and slow devices.
+        const push = (cur, v) => (Math.sign(v) === Math.sign(cur) && Math.abs(cur) > Math.abs(v)) ? cur : v;
+        if (fastX) {
+          handSpin = Math.max(-6, Math.min(6, push(handSpin, -G.vx * 1.0)));
           gSay(G.vx > 0 ? "→ 向右转" : "← 向左转");
+        } else if (fastY) {
+          // same direction as dragging the screen up or down with a finger
+          handTilt = Math.max(-3, Math.min(3, push(handTilt, -G.vy * 0.9)));
+          gSay(G.vy < 0 ? "↑ 视角往上" : "↓ 视角往下");
         }
         // Soft dead zone: small wobbles in hand size do nothing, coming back to the start size restores the view.
         const lr = Math.log(size / G.sizeBase);
@@ -1199,7 +1212,7 @@ function initApp() {
         if (!fast) targetRadius = Math.max(5.5, Math.min(27, G.radiusBase * Math.exp(-1.4 * eff)));
         if (!fast && eff !== 0) {
           gSay(eff > 0 ? "放大" : "缩小");
-        } else if (!fast && Math.abs(handSpin) < 0.15) {
+        } else if (!fast && Math.abs(handSpin) < 0.15 && Math.abs(handTilt) < 0.1) {
           gSay("挥手转树 · 前后移动缩放");
         }
       }
@@ -1275,6 +1288,11 @@ function initApp() {
       targetTheta += handSpin / 60;
       handSpin *= 0.965;
       if (Math.abs(handSpin) < 0.02) handSpin = 0;
+    }
+    if (handTilt) {
+      targetPhi = Math.max(0.45, Math.min(2.35, targetPhi + handTilt / 60));
+      handTilt *= 0.93;
+      if (Math.abs(handTilt) < 0.02) handTilt = 0;
     }
     if (autoSpin && !isDown && !modalOpen && !handActive) {
       targetTheta += 0.0032;
