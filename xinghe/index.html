@@ -1179,7 +1179,11 @@ function initApp() {
     if (jd < 0.11) G.photoLatch = false;
 
     // Zoom: compare the hand's size with its size when it was first seen (re-measured when a photo opens or closes).
-    if (G.lastModal !== modalOpen) { G.lastModal = modalOpen; G.sizeBase = 0; }
+    // Also re-measured when switching between the tree and the galaxy, so the new view keeps its own distance.
+    const zoomKey = (modalOpen ? 1 : 0) + (isGalaxy ? 2 : 0);
+    if (G.zoomKey !== zoomKey) { G.zoomKey = zoomKey; G.sizeBase = 0; }
+    // In the galaxy the photos pass close to the camera, so the same turn looks much faster: steer and zoom gentler there.
+    const gentle = isGalaxy ? 0.45 : 1;
     if (!G.sizeBase) { G.sizeBase = size; G.radiusBase = targetRadius; }
 
     if (!G.pinch && openPalm) {
@@ -1193,14 +1197,14 @@ function initApp() {
         if (k > 0) {
           const speed = k * k * dt;
           // same directions as dragging the screen with a finger
-          targetTheta -= (jx / jd) * speed * 2.4;
-          targetPhi = Math.max(0.45, Math.min(2.35, targetPhi - (jy / jd) * speed * 1.4));
+          targetTheta -= (jx / jd) * speed * 2.4 * gentle;
+          targetPhi = Math.max(0.45, Math.min(2.35, targetPhi - (jy / jd) * speed * 1.4 * gentle));
           gSay(Math.abs(jx) >= Math.abs(jy) ? (jx > 0 ? "→ 向右转" : "← 向左转") : (jy < 0 ? "↑ 视角往上" : "↓ 视角往下"));
         }
         // Soft dead zone: small wobbles in hand size do nothing, coming back to the start size restores the view.
         const lr = Math.log(size / G.sizeBase);
         const eff = Math.sign(lr) * Math.max(0, Math.abs(lr) - 0.08);
-        targetRadius = Math.max(5.5, Math.min(27, G.radiusBase * Math.exp(-1.4 * eff)));
+        targetRadius = Math.max(5.5, Math.min(27, G.radiusBase * Math.exp(-1.4 * (isGalaxy ? 0.55 : 1) * eff)));
         if (k === 0) gSay(eff > 0 ? "放大" : eff < 0 ? "缩小" : "手在圈里：停住");
       }
     } else if (!G.pinch && !modalOpen) {
